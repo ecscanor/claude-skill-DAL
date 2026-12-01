@@ -6,6 +6,18 @@ build_report.py — 將結構化內容套用「提案報告」標準格式，輸
   頁面 A4，邊界 左2.5/右1.5/上3.21/下2.5 cm
   中文 標楷體 / 西文 Times New Roman；內文 14pt，行距1.15，左右對齊，首行縮排1cm
   H1 24pt粗體（壹、貳…）  H2 20pt粗體（1.1/2.1…，段前後6pt）
+
+兩套字級標準（JSON 的 "style"，或命令列 --style；只差字級，其餘版面相同）：
+                 report 結案報告（預設）   thesis 論文
+  前置／後置標題       24                    26     摘要、目錄、參考文獻、附錄（不編號的 h1）
+  h1 章                24                    22
+  h2 節                20                    16
+  h3 / h4              （沒有，用了會報錯）   14 / 12
+  內文、條列、公式     14                    12
+  圖說、表說、表格     12                    12
+  目錄條目             跟內文                toc1 14、toc2/3 12（目錄收到第 3 層）
+  頁碼                 12                    10
+  封面 大標/副標/日期  36/20/16              26/26/22
   條列 List Paragraph 行距1.15
   表格：標號置於表格上方；欄位標題列底F2F2F2粗體、資料列統一白底、全12pt
         欄位標題列高寬皆置中；最左欄垂直置中、水平靠左；其餘高寬皆置中
@@ -16,13 +28,16 @@ build_report.py — 將結構化內容套用「提案報告」標準格式，輸
 ------------------------------------------------------------------
 JSON schema（傳給 --json 的檔案內容）:
 {
+  "style": "report",                 # 選填，report（預設）或 thesis
   "title": "提案報告",                # 選填，封面大標
   "subtitle": "副標 / 單位",          # 選填
   "blocks": [
-    {"type": "h1", "text": "摘要"},
+    {"type": "h1", "text": "摘要"},     # 不編號 → 前置標題字級
     {"type": "para", "text": "一段內文…"},
-    {"type": "h1", "text": "壹、開發內容與方法"},
+    {"type": "h1", "text": "壹、開發內容與方法"},   # 有編號 → 章字級
+                                       # 判斷不準時加 "front": true／false 強制指定
     {"type": "h2", "text": "1.1 系統開發架構概述"},
+    {"type": "h3", "text": "1.1.1 …"},  # 只有 thesis 有 h3、h4
     {"type": "para", "text": "內文…"},
     {"type": "bullets", "items": ["條列一", "條列二"]},
     {"type": "table",
@@ -42,7 +57,9 @@ JSON schema（傳給 --json 的檔案內容）:
 
 用法:
   python build_report.py --json content.json --out 提案報告_xxx.docx
+  python build_report.py --json content.json --out 論文.docx --style thesis
   python build_report.py --demo 示範.docx       # 產生示範文件
+  python build_report.py --demo 示範.docx --style thesis
 """
 import argparse, copy, json, math, re, sys, os
 
@@ -61,10 +78,49 @@ NTUST_LOGO = os.path.join(ASSETS, "ntust_logo.png")
 
 CJK_FONT = "標楷體"
 LATIN_FONT = "Times New Roman"
-BODY_PT = 14
-H1_PT = 24
-H2_PT = 20
-TABLE_PT = 12
+
+# 兩套字級標準。兩套**只差字級**：行距、邊界、編號格式（壹貳參、1.1、表一、）、
+# 粗體與對齊都相同。
+#   report：結案報告／提案報告，從 標準格式文件\提案報告.docx 實測。只有兩層標題。
+#   thesis：碩士論文，從實驗室學長論文（2026-07 圖書館版本）實測。四層標題。
+# front 是不編號的前置／後置標題（摘要、目錄、參考文獻、附錄）；論文裡它比章標題大。
+STYLES = {
+    "report": {"name": "結案報告",
+               "front": 24, "h1": 24, "h2": 20, "h3": None, "h4": None,
+               "body": 14, "caption": 12, "table": 12, "page": 12,
+               "toc": None,               # 目錄條目字級（toc 1, 2, 3）；None＝跟內文
+               "cover": (36, 20, 16)},    # 封面 大標、副標、日期
+    "thesis": {"name": "論文",
+               "front": 26, "h1": 22, "h2": 16, "h3": 14, "h4": 12,
+               "body": 12, "caption": 12, "table": 12, "page": 10,
+               "toc": (14, 12, 12),
+               "cover": (26, 26, 22)},
+}
+DEFAULT_STYLE = "report"
+
+
+def use_style(name=DEFAULT_STYLE):
+    """切換字級標準：改寫本模組的 *_PT 常數，之後呼叫的函式都照新字級排。
+
+    build() 開頭會依 content["style"] 呼叫一次。直接 import 本模組、自己呼叫
+    add_* 函式的程式，要先呼叫 use_style() 才會換成論文字級。
+    """
+    global STYLE, FRONT_PT, H1_PT, H2_PT, H3_PT, H4_PT, BODY_PT
+    global CAPTION_PT, TABLE_PT, PAGE_PT, TOC_PT, COVER_PT
+    if name not in STYLES:
+        raise ValueError(f"未知的字級標準 {name!r}，可用：{'、'.join(STYLES)}")
+    s = STYLES[name]
+    STYLE = name
+    FRONT_PT, H1_PT, H2_PT = s["front"], s["h1"], s["h2"]
+    H3_PT, H4_PT = s["h3"], s["h4"]
+    BODY_PT, CAPTION_PT, TABLE_PT, PAGE_PT = (s["body"], s["caption"],
+                                              s["table"], s["page"])
+    TOC_PT, COVER_PT = s["toc"], s["cover"]
+    return s
+
+
+use_style(DEFAULT_STYLE)
+
 SHADE = "F2F2F2"
 INDENT_CM = 1.0
 TABLE_WIDTH_CM = 21.0 - 2.5 - 1.5   # 表格可用的總寬＝正文寬
@@ -205,8 +261,10 @@ def shade_cell(cell, fill):
     tcpr.append(shd)
 
 
-def style_cell_text(cell, text, *, bold=False, center=False, size=TABLE_PT,
+def style_cell_text(cell, text, *, bold=False, center=False, size=None,
                     vcenter=True):
+    # 預設值不能寫成 size=TABLE_PT：預設參數在定義時就固定，use_style() 換不動
+    size = TABLE_PT if size is None else size
     cell.text = ""
     p = cell.paragraphs[0]
     p.alignment = (WD_ALIGN_PARAGRAPH.CENTER if center
@@ -238,12 +296,13 @@ def _para_segments(p):
     return segs
 
 
-def _wrapped_lines(text, col_cm, pt=TABLE_PT):
+def _wrapped_lines(text, col_cm, pt=None):
     """估一段文字在該欄寬下會折成幾行。
 
     _disp_len 以半形為 1、全形為 2，所以一個單位約 pt/2 點寬。欄寬未知
     時當作一行。
     """
+    pt = TABLE_PT if pt is None else pt
     if not col_cm:
         return 1
     avail = max((col_cm - CELL_MARGIN_CM) * PT_PER_CM, 1.0)
@@ -645,8 +704,21 @@ def _set_outline_level(p, level):
     pPr.append(ol)
 
 
-def add_h1(doc, text):
-    # 範本 H1：24pt 粗體、置中、段前後 18pt；設大綱層級 1 供目錄擷取
+# 有編號的章：「壹、」「一、」「第一章」「1 」。其餘的 h1（摘要、目錄、參考文獻、
+# 附錄）是不編號的前置／後置標題，字級用 FRONT_PT —— 論文裡它比章標題大。
+CHAPTER_RE = re.compile(
+    r"^\s*(第\s*[一二三四五六七八九十百\d]+\s*章"
+    r"|[壹貳參肆伍陸柒捌玖拾]+\s*[、.．]"
+    r"|[一二三四五六七八九十]+\s*、"
+    r"|\d+\s*[、.．\s])")
+
+
+def add_h1(doc, text, front=None):
+    """章標題：粗體、置中、段前後 18pt，大綱層級 1。
+    字級：有編號的章用 H1_PT，不編號的前置／後置標題用 FRONT_PT；
+    front=True／False 可強制指定（預設依 CHAPTER_RE 判斷）。"""
+    if front is None:
+        front = not CHAPTER_RE.match(str(text))
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     pf = p.paragraph_format
@@ -657,26 +729,37 @@ def add_h1(doc, text):
     pf.page_break_before = True
     p.paragraph_format.keep_with_next = True
     run = p.add_run(text)
-    run.font.size = Pt(H1_PT)
+    run.font.size = Pt(FRONT_PT if front else H1_PT)
     run.font.bold = True
     set_run_fonts(run)
     _set_outline_level(p, 0)
     return p
 
 
-def add_h2(doc, text):
-    # 範本 H2：20pt 粗體、左對齊、段前後小；設大綱層級 2 供目錄擷取
+def add_heading(doc, text, level):
+    """第 2～4 層標題（1.1／1.1.1／1.1.1.1）：粗體、靠左、段前 6pt／段後 3pt。
+    level=2,3,4 → 大綱層級 2,3,4。字級依目前的字級標準；該標準沒有這一層
+    （結案報告只有兩層）就報錯，不要自己挑一個字級。"""
+    size = {2: H2_PT, 3: H3_PT, 4: H4_PT}.get(level)
+    if size is None:
+        raise ValueError(
+            f"「{STYLES[STYLE]['name']}」字級標準沒有第 {level} 層標題（{text!r}）。"
+            "請改寫成上一層標題或內文小項，或改用 \"style\": \"thesis\"。")
     p = doc.add_paragraph()
     pf = p.paragraph_format
     pf.space_before = Pt(6)
     pf.space_after = Pt(3)
-    pf.keep_with_next = True      # 節標題不可落在頁底、內文卻在下一頁
+    pf.keep_with_next = True      # 標題不可落在頁底、內文卻在下一頁
     run = p.add_run(text)
-    run.font.size = Pt(H2_PT)
+    run.font.size = Pt(size)
     run.font.bold = True
     set_run_fonts(run)
-    _set_outline_level(p, 1)
+    _set_outline_level(p, level - 1)
     return p
+
+
+def add_h2(doc, text):
+    return add_heading(doc, text, 2)
 
 
 def add_bullets(doc, items, numbered=True):
@@ -740,7 +823,7 @@ def add_table_caption(doc, caption):
     p.paragraph_format.space_after = Pt(3)
     # 表標題不能跟表格拆開：Word 的預設會讓標題留在頁底、表格掉到下一頁
     p.paragraph_format.keep_with_next = True
-    add_runs_with_breaks(p, caption, size=TABLE_PT, bold=True)
+    add_runs_with_breaks(p, caption, size=CAPTION_PT, bold=True)
     return p
 
 
@@ -921,7 +1004,7 @@ def add_flowchart(doc, block):
         cp.paragraph_format.space_before = Pt(6)
         cp.paragraph_format.space_after = Pt(6)
         cr = cp.add_run(caption)
-        cr.font.size = Pt(TABLE_PT)
+        cr.font.size = Pt(CAPTION_PT)
         cr.font.bold = True
         set_run_fonts(cr)
     doc.add_paragraph()
@@ -940,7 +1023,7 @@ def _add_field(run, instr, placeholder=""):
         run._r.append(el)
 
 
-def add_page_numbers(doc, size=TABLE_PT):
+def add_page_numbers(doc, size=None):
     """正文每一頁的頁尾正中央放頁碼；封面與目錄那一節留白不編。
 
     用 PAGE 功能變數而不是寫死的數字 —— 內容一改頁數就跟著變。
@@ -968,7 +1051,7 @@ def add_page_numbers(doc, size=TABLE_PT):
             continue            # 封面與目錄：頁尾留白
         run = p.add_run()
         _add_field(run, "PAGE", "1")
-        run.font.size = Pt(size)
+        run.font.size = Pt(PAGE_PT if size is None else size)
         set_run_fonts(run)
 
 
@@ -1097,7 +1180,7 @@ def add_cover(doc, title, subtitle, date=None):
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = p.add_run(title)
-    run.font.size = Pt(36)
+    run.font.size = Pt(COVER_PT[0])
     run.font.bold = True
     set_run_fonts(run)
     # 副標
@@ -1105,7 +1188,7 @@ def add_cover(doc, title, subtitle, date=None):
         p2 = doc.add_paragraph()
         p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
         run2 = p2.add_run(subtitle)
-        run2.font.size = Pt(20)
+        run2.font.size = Pt(COVER_PT[1])
         set_run_fonts(run2)
     # 日期（選填，置於下方）
     if date:
@@ -1114,7 +1197,7 @@ def add_cover(doc, title, subtitle, date=None):
         pd = doc.add_paragraph()
         pd.alignment = WD_ALIGN_PARAGRAPH.CENTER
         rd = pd.add_run(date)
-        rd.font.size = Pt(16)
+        rd.font.size = Pt(COVER_PT[2])
         set_run_fonts(rd)
     doc.add_page_break()
 
@@ -1131,7 +1214,9 @@ def set_toc_spacing(doc, line_spacing=TOC_LINE_SPACING):
     for name, level in (("toc 1", 1), ("toc 2", 2), ("toc 3", 3), ("table of figures", 1)):
         st = have.get(name)
         if st is None:
-            st = doc.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+            # builtin=True：不加 w:customStyle。標成自訂樣式的話，Word 更新目錄時
+            # 會改用它自己內建的同名樣式，存檔後這裡設的行距與字級全部消失。
+            st = doc.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH, builtin=True)
             st.base_style = doc.styles['Normal']
             st.hidden = False
             st.unhide_when_used = True
@@ -1143,6 +1228,9 @@ def set_toc_spacing(doc, line_spacing=TOC_LINE_SPACING):
         pf.space_before = Pt(0)
         pf.space_after = Pt(0)
         pf.first_line_indent = Cm(0)      # Normal 的首行縮排不要帶進目錄
+        # 目錄條目字級：論文 toc 1＝14、toc 2／3＝12；結案報告不設，跟內文走
+        if TOC_PT and name != "table of figures":
+            st.font.size = Pt(TOC_PT[level - 1])
 
 
 def add_toc(doc, title="目錄"):
@@ -1152,15 +1240,17 @@ def add_toc(doc, title="目錄"):
     h = doc.add_paragraph()
     h.alignment = WD_ALIGN_PARAGRAPH.CENTER
     hr = h.add_run(title)
-    hr.font.size = Pt(H1_PT)
+    hr.font.size = Pt(FRONT_PT)
     hr.font.bold = True
     set_run_fonts(hr)
     doc.add_paragraph()
     # TOC 欄位（fldChar）
     p = doc.add_paragraph()
     run = p.add_run()
-    # H1-H2、超連結、隱藏 webhidden、用 outline level 擷取
-    _add_field(run, r'TOC \o "1-2" \h \z \u',
+    # 收到第幾層：字級標準有第三層（論文）就收 1-3，否則 1-2。
+    # 超連結、隱藏 webhidden、用 outline level 擷取
+    depth = 3 if H3_PT else 2
+    _add_field(run, rf'TOC \o "1-{depth}" \h \z \u',
                '請於 Word 中按右鍵→更新功能變數，或 F9 以產生目錄。')
     set_run_fonts(run)
     run.font.size = Pt(BODY_PT)
@@ -1200,7 +1290,7 @@ def add_figure(doc, block):
         c.alignment = WD_ALIGN_PARAGRAPH.CENTER
         c.paragraph_format.first_line_indent = Cm(0)
         c.paragraph_format.space_after = Pt(10)
-        add_runs_with_breaks(c, block["caption"], size=TABLE_PT, bold=True)
+        add_runs_with_breaks(c, block["caption"], size=CAPTION_PT, bold=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1309,10 +1399,12 @@ def add_equation(doc, block):
         c = doc.add_paragraph()
         c.alignment = WD_ALIGN_PARAGRAPH.CENTER
         c.paragraph_format.first_line_indent = Cm(0)
-        add_runs_with_breaks(c, block["caption"], size=TABLE_PT, bold=True)
+        add_runs_with_breaks(c, block["caption"], size=CAPTION_PT, bold=True)
 
 
 def build(content, out_path):
+    # 每次建檔都重設一次：同一個行程先後建論文與報告時，字級才不會沿用上一份
+    use_style(content.get("style", DEFAULT_STYLE))
     doc = base_document()
     if content.get("title"):
         add_cover(doc, content["title"], content.get("subtitle", ""),
@@ -1325,9 +1417,9 @@ def build(content, out_path):
     for blk in content.get("blocks", []):
         t = blk.get("type")
         if t == "h1":
-            add_h1(doc, blk["text"])
-        elif t == "h2":
-            add_h2(doc, blk["text"])
+            add_h1(doc, blk["text"], front=blk.get("front"))
+        elif t in ("h2", "h3", "h4"):
+            add_heading(doc, blk["text"], int(t[1]))
         elif t == "para":
             add_para(doc, blk["text"], indent=blk.get("indent", True))
         elif t == "bullets":
@@ -1360,13 +1452,17 @@ DEMO = {
     "subtitle": "範本風格示範",
     "blocks": [
         {"type": "h1", "text": "摘要"},
-        {"type": "para", "text": "本文件為提案報告標準格式之示範，展示標楷體內文、標題層級、條列與表格之排版風格。內文採 14pt、行距 1.15、首行縮排與左右對齊。"},
+        {"type": "para", "text": "本文件為「{name}」字級標準之示範，展示標楷體內文、標題層級、條列與表格之排版風格。內文採 {body}pt、行距 1.15、首行縮排與左右對齊。"},
         {"type": "h1", "text": "壹、開發內容與方法"},
         {"type": "h2", "text": "1.1 系統開發架構概述"},
         {"type": "para", "text": "本段為節內文示範，說明系統架構與方法。"},
         {"type": "h2", "text": "1.2 模型選擇依據"},
         {"type": "para", "text": "採用以下設計，理由如下："},
         {"type": "bullets", "items": ["第一項理由說明。", "第二項理由說明。", "第三項理由說明。"]},
+        # 以下兩個只有論文標準有；結案報告的示範會拿掉
+        {"type": "h3", "text": "1.2.1 第三層標題示範"},
+        {"type": "h4", "text": "1.2.1.1 第四層標題示範"},
+        {"type": "para", "text": "第三、四層標題只在論文字級標準中使用。"},
         {"type": "h1", "text": "貳、系統規格"},
         {"type": "para", "text": "需求對應如表 一："},
         {"type": "table",
@@ -1377,8 +1473,29 @@ DEMO = {
              ["反應時間", "延遲 < 200ms", "實測 45~100ms，符合"],
              ["畫面更新率", "FPS 不低於 25", "平均 40~60 FPS，符合"],
          ]},
+        {"type": "h1", "text": "參考文獻"},
+        {"type": "para", "indent": False,
+         "text": "[1] 作者, 「論文題目」, 期刊名稱, 卷(期), 頁碼, 年份。"},
     ],
 }
+
+
+def demo_content(style=DEFAULT_STYLE):
+    """依字級標準產生示範內容：填入字級數字；沒有第三、四層的標準拿掉那幾段。"""
+    s = STYLES[style]
+    c = copy.deepcopy(DEMO)
+    c["style"] = style
+    keep = []
+    for b in c["blocks"]:
+        if b["type"] in ("h3", "h4") and s[b["type"]] is None:
+            continue
+        if b["type"] == "para" and "第三、四層" in b["text"] and s["h3"] is None:
+            continue
+        if "text" in b:
+            b["text"] = b["text"].format(name=s["name"], body=s["body"])
+        keep.append(b)
+    c["blocks"] = keep
+    return c
 
 
 def main():
@@ -1386,16 +1503,21 @@ def main():
     ap.add_argument("--json", help="內容 JSON 檔路徑")
     ap.add_argument("--out", help="輸出 .docx 路徑")
     ap.add_argument("--demo", help="產生示範文件到指定路徑")
+    ap.add_argument("--style", choices=list(STYLES),
+                    help="字級標準：report＝結案報告（預設）、thesis＝論文；"
+                         "有給就蓋過 JSON 裡的 \"style\"")
     args = ap.parse_args()
 
     if args.demo:
-        path = build(DEMO, args.demo)
+        path = build(demo_content(args.style or DEFAULT_STYLE), args.demo)
         print("DEMO 產出:", path)
         return
     if not args.json or not args.out:
         ap.error("需要 --json 與 --out（或用 --demo）")
     with open(args.json, encoding="utf-8") as f:
         content = json.load(f)
+    if args.style:
+        content["style"] = args.style
     path = build(content, args.out)
     print("產出:", path)
 
